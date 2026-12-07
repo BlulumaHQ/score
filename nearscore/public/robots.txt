@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /report/
+Disallow: /zh/report/
+
+Sitemap: https://nearscore.designpreview.dev/sitemap.xml
