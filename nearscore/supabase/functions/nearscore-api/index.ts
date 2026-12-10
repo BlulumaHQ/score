@@ -93,14 +93,22 @@ async function runPlaces(business: string, city: string, industry: string, host:
       headers: { "Content-Type": "application/json", "X-Goog-Api-Key": PLACES_KEY, "X-Goog-FieldMask": "places.id,places.displayName,places.rating,places.userRatingCount,places.websiteUri,places.regularOpeningHours,places.photos,places.formattedAddress" },
       body: JSON.stringify({ textQuery: q, pageSize: 8 }),
     });
-    if (!r.ok) return [];
+    if (!r.ok) {
+      const body = (await r.text().catch(() => "")).slice(0, 500);
+      console.error(`Places searchText failed: status=${r.status} body=${body}`);
+      throw new Error(`places ${r.status}: ${body}`);
+    }
     return (await r.json()).places || [];
   };
   try {
     const own = (await search(`${business || host} ${city}`)).find((p: any) => (p.websiteUri || "").includes(host.replace(/^www\./, ""))) || null;
     const comps = industry && city ? (await search(`${industry} in ${city}`)).filter((p: any) => !own || p.id !== own.id).slice(0, 5) : [];
-    return { own, comps };
-  } catch { return null; }
+    return { own, comps, error: null as string | null };
+  } catch (e) {
+    const msg = String((e as Error)?.message || e).slice(0, 600);
+    console.error("runPlaces error:", msg);
+    return { own: null, comps: [] as any[], error: msg };
+  }
 }
 
 // ---------- helpers ----------
@@ -265,7 +273,9 @@ async function grade(u: URL, city: string, industry: string, business: string) {
       it.max = 10; it.score += r1(psi.a11y * 4);
       it.evidence.push(T(`Google tap-and-read check (accessibility): ${Math.round(psi.a11y * 100)}/100`, `Google 易讀易按檢查（無障礙）：${Math.round(psi.a11y * 100)}/100`));
       if (psi.a11y < 0.9) it.fixes.push(T("Increase text contrast, label buttons and form fields, and keep tap targets at least 48 px.", "加強文字對比、按鈕和表單加上標籤、可點的地方至少 48px。"));
-    } else it.pending_note = T("Part of this check uses Google's test, which didn't answer this time.", "這項有一部分要用 Google 的測試，這次沒有回應。");
+    } else it.pending_note = PSI_KEY
+      ? T("Part of this check uses Google's test, which didn't answer this time.", "這項有一部分要用 Google 的測試，這次沒有回應。")
+      : T("Part of this check (Google's mobile-friendliness test, 4 more points) needs a PageSpeed API key and is coming soon.", "這項有一部分（Google 易讀易按檢查，另外 4 分）需要 PageSpeed API key，即將推出。");
     it.status = status(it.score, it.max); items.push(it);
   }
 
@@ -277,7 +287,10 @@ async function grade(u: URL, city: string, industry: string, business: string) {
       why: T("When people search \"near me\", your Google listing shows before your website. Reviews, photos and hours need to be complete.", "客人搜「附近」時，先看到的是你的 Google 商家檔案。評論、照片、營業時間都要齊全。"),
       evidence: [], fixes: [] };
     const mapLinks = links.filter((l) => /g\.page|maps\.app\.goo\.gl|google\.[a-z.]+\/maps|goo\.gl\/maps|g\.co\/kgs/i.test(l.href));
-    if (places && places.own) {
+    if (places && places.error) {
+      it.pending_note = T("We can't reach Google's business data right now. Not counted in your score.", "暫時查不到 Google 資料，這項目前不計分。");
+      it.evidence.push(mapLinks.length ? T("Your site links to a Google Maps / Business listing", "網站上有連到 Google 地圖／商家檔案") : T("No link to your Google listing found on the page", "網頁上沒有連到 Google 商家檔案的連結"));
+    } else if (places && places.own) {
       const p = places.own; it.max = 15; it.score = 4;
       if ((p.rating || 0) >= 4.3) it.score += 3;
       it.score += Math.min(3, ((p.userRatingCount || 0) / 30) * 3);
@@ -413,7 +426,9 @@ async function grade(u: URL, city: string, industry: string, business: string) {
       title: T("Vs. nearby competitors", "和附近同行比"),
       why: T("Shows whether the businesses around you are ahead of you or behind you on Google.", "讓你看到附近同行在 Google 上是走在你前面，還是後面。"),
       evidence: [], fixes: [] };
-    if (places && places.comps.length) {
+    if (places && places.error) {
+      it.pending_note = T("We can't reach Google's business data right now, so nearby competitors can't be compared. Not counted in your score.", "暫時查不到 Google 資料，無法和附近同行比較，這項先不計分。");
+    } else if (places && places.comps.length) {
       for (const c of places.comps) competitors.push({ name: c.displayName?.text, rating: c.rating ?? null, reviews: c.userRatingCount ?? 0, website: c.websiteUri || null });
       const own = places.own;
       const better = competitors.filter((c) => (c.reviews || 0) > (own?.userRatingCount || 0)).length;
@@ -435,7 +450,7 @@ async function grade(u: URL, city: string, industry: string, business: string) {
     final_url: finalUrl.toString(), host: finalUrl.hostname, city, industry, business,
     worst: worst?.key || null,
     items, competitors,
-    meta: { engine: ENGINE, psi: psi.ok, places: !!places, ms: Date.now() - started, checked_at: new Date().toISOString() },
+    meta: { engine: ENGINE, psi: psi.ok, places: !!places && !places.error, places_error: places?.error || null, ms: Date.now() - started, checked_at: new Date().toISOString() },
   };
 }
 
