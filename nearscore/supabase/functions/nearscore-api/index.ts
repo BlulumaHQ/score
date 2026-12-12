@@ -28,7 +28,7 @@ type Item = {
   pending_note?: { en: string; zh: string };
 };
 const T = (en: string, zh: string) => ({ en, zh });
-const ENGINE = 2;
+const ENGINE = 3;
 
 // ---------- safety ----------
 function normalizeUrl(raw: string): URL | null {
@@ -85,13 +85,19 @@ async function runPSI(url: string) {
 }
 
 // ---------- Places (only when a key exists) ----------
-async function runPlaces(business: string, city: string, industry: string, host: string) {
+// Text search is biased to the right country (regionCode + country in the query) so a city
+// like "Richmond" doesn't land in Virginia. Own listing = the one whose website matches;
+// if none does, fall back to a name match (the listing may link to an old site or an ordering page).
+const normName = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
+async function runPlaces(business: string, city: string, industry: string, host: string, market: string) {
   if (!PLACES_KEY) return null;
+  const region = market === "ca" ? "CA" : "US";
+  const country = market === "ca" ? "Canada" : "USA";
   const search = async (q: string) => {
     const r = await timedFetch("https://places.googleapis.com/v1/places:searchText", 15000, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Goog-Api-Key": PLACES_KEY, "X-Goog-FieldMask": "places.id,places.displayName,places.rating,places.userRatingCount,places.websiteUri,places.regularOpeningHours,places.photos,places.formattedAddress" },
-      body: JSON.stringify({ textQuery: q, pageSize: 8 }),
+      body: JSON.stringify({ textQuery: q, pageSize: 8, regionCode: region, languageCode: "en" }),
     });
     if (!r.ok) {
       const body = (await r.text().catch(() => "")).slice(0, 500);
@@ -100,14 +106,24 @@ async function runPlaces(business: string, city: string, industry: string, host:
     }
     return (await r.json()).places || [];
   };
+  const hostBare = host.replace(/^www\./, "").toLowerCase();
+  const brief = (l: any[]) => l.slice(0, 5).map((p: any) => ({ name: p.displayName?.text || "", web: p.websiteUri || "", addr: p.formattedAddress || "" }));
   try {
-    const own = (await search(`${business || host} ${city}`)).find((p: any) => (p.websiteUri || "").includes(host.replace(/^www\./, ""))) || null;
-    const comps = industry && city ? (await search(`${industry} in ${city}`)).filter((p: any) => !own || p.id !== own.id).slice(0, 5) : [];
-    return { own, comps, error: null as string | null };
+    const ownQ = `${business || hostBare} ${city}, ${country}`;
+    const ownList = await search(ownQ);
+    const byWeb = ownList.find((p: any) => (p.websiteUri || "").toLowerCase().includes(hostBare)) || null;
+    const key = normName(business || hostBare.split(".")[0]);
+    const byName = !byWeb && key.length >= 3 ? ownList.find((p: any) => { const n = normName(p.displayName?.text || ""); return n && (n.includes(key) || key.includes(n)); }) || null : null;
+    const own = byWeb || byName;
+    const compQ = `${industry} in ${city}, ${country}`;
+    const compList = industry && city ? await search(compQ) : [];
+    const comps = compList.filter((p: any) => !own || p.id !== own.id).slice(0, 5);
+    const debug = { own_q: ownQ, own_hits: ownList.length, own_top: brief(ownList), comp_q: compQ, comp_hits: compList.length };
+    return { own, ownMatch: byWeb ? "website" : byName ? "name" : null, comps, error: null as string | null, debug };
   } catch (e) {
     const msg = String((e as Error)?.message || e).slice(0, 600);
     console.error("runPlaces error:", msg);
-    return { own: null, comps: [] as any[], error: msg };
+    return { own: null, ownMatch: null, comps: [] as any[], error: msg, debug: null };
   }
 }
 
@@ -148,7 +164,7 @@ function robotsBlocks(robots: string, bot: string) {
 }
 
 // ---------- the grader ----------
-async function grade(u: URL, city: string, industry: string, business: string) {
+async function grade(u: URL, city: string, industry: string, business: string, market: string) {
   const started = Date.now();
   const psiP = runPSI(u.toString());
   let res: Response;
@@ -280,7 +296,7 @@ async function grade(u: URL, city: string, industry: string, business: string) {
   }
 
   // 3 gbp_profile (15) — needs Places
-  const places = await runPlaces(business, city, industry, finalUrl.hostname);
+  const places = await runPlaces(business, city, industry, finalUrl.hostname, market);
   {
     const it: Item = { key: "gbp_profile", score: 0, max: 0, full_max: 15, status: "pending",
       title: T("Google Business Profile", "Google 商家檔案"),
@@ -296,8 +312,15 @@ async function grade(u: URL, city: string, industry: string, business: string) {
       it.score += Math.min(3, ((p.userRatingCount || 0) / 30) * 3);
       if (p.regularOpeningHours) it.score += 2;
       if ((p.photos || []).length >= 5) it.score += 2;
-      it.score += 1; it.score = r1(it.score);
+      if (places.ownMatch === "website") it.score += 1; it.score = r1(it.score);
       it.evidence.push(T(`Found: ${p.displayName?.text || ""} · ${p.rating ?? "-"}★ · ${p.userRatingCount ?? 0} reviews`, `找到：${p.displayName?.text || ""} · ${p.rating ?? "-"} 星 · ${p.userRatingCount ?? 0} 則評論`));
+      if (places.ownMatch === "name") {
+        it.evidence.push(T(`Your Google listing links to ${p.websiteUri ? p.websiteUri.replace(/^https?:\/\//, "").slice(0, 60) : "no website"}, not this site`, `你的 Google 商家檔案連到的是 ${p.websiteUri ? p.websiteUri.replace(/^https?:\/\//, "").slice(0, 60) : "（沒有填網站）"}，不是這個網站`));
+        it.fixes.push(T("Update the website field on your Google Business Profile to this site.", "把 Google 商家檔案上的網站改成這個網址。"));
+      }
+      if ((p.rating || 0) < 4.3) it.fixes.push(T("Ask happy customers for Google reviews (a QR code at the counter works well).", "請滿意的客人留 Google 評論（櫃台放 QR code 很有效）。"));
+      if (!p.regularOpeningHours) it.fixes.push(T("Add your opening hours to Google.", "在 Google 上填好營業時間。"));
+      if ((p.photos || []).length < 5) it.fixes.push(T("Add at least 5 real photos to your Google listing.", "Google 商家檔案至少放 5 張真實照片。"));
     } else if (places && !places.own) {
       it.max = 15; it.score = 0;
       it.evidence.push(T("We could not find a Google Business Profile that links to this website", "找不到連到這個網站的 Google 商家檔案"));
@@ -450,7 +473,7 @@ async function grade(u: URL, city: string, industry: string, business: string) {
     final_url: finalUrl.toString(), host: finalUrl.hostname, city, industry, business,
     worst: worst?.key || null,
     items, competitors,
-    meta: { engine: ENGINE, psi: psi.ok, places: !!places && !places.error, places_error: places?.error || null, ms: Date.now() - started, checked_at: new Date().toISOString() },
+    meta: { engine: ENGINE, psi: psi.ok, places: !!places && !places.error, places_error: places?.error || null, places_debug: places?.debug || null, own_match: places?.ownMatch || null, ms: Date.now() - started, checked_at: new Date().toISOString() },
   };
 }
 
@@ -482,19 +505,19 @@ Deno.serve(async (req) => {
     const city = str(b.city, 80), industry = str(b.industry, 80), business = str(b.business, 120);
     if (!city || !industry) return json({ error: "fields" }, 400);
     const lang: Lang = b.lang === "zh" ? "zh" : "en";
+    const market = b.market === "ca" || /\.ca$/i.test(u.hostname) ? "ca" : "us";
     const ip = req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for")?.split(",")[0] || "0";
     const ipHash = await sha(ip + "nearscore");
     const since = new Date(Date.now() - 3600_000).toISOString();
     const { count } = await db.from("nearscore_reports").select("id", { count: "exact", head: true }).eq("ip_hash", ipHash).gte("created_at", since);
     if ((count || 0) >= 15) return json({ error: "rate" }, 429);
-    const market = b.market === "ca" || /\.ca$/i.test(u.hostname) ? "ca" : b.market === "us" ? "us" : "us";
 
     // reuse a fresh result for the same site/city/industry (saves Google quota)
     const fresh = new Date(Date.now() - 15 * 60_000).toISOString();
     const { data: prev } = await db.from("nearscore_reports").select("result,total,measured_max,final_url,host").eq("host", u.hostname.replace(/^www\./, "")).eq("city", city).eq("industry", industry).gte("created_at", fresh).order("created_at", { ascending: false }).limit(1);
     let result: any = prev?.[0]?.result?.meta?.engine === ENGINE ? prev[0].result : null;
     if (!result) {
-      result = await grade(u, city, industry, business);
+      result = await grade(u, city, industry, business, market);
       if (!result.ok) return json({ error: result.error || "grade", status: result.status }, 422);
     }
     const row = {
