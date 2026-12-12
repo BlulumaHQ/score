@@ -6,7 +6,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PUB = os.path.join(ROOT, "public")
 BASE = os.environ.get("NS_BASE", "https://nearscore.designpreview.dev")
 SAMPLE_ID = os.environ.get("NS_SAMPLE", "SAMPLE")
-V = "8"  # asset version
+V = "9"  # asset version
 
 ICON = {
  "check": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>',
