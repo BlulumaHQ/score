@@ -10,7 +10,7 @@
 | 4 | Sony | 確認寄件地址：預設 `Bluluma Design <hello@send.bluluma.com>`，回信 reply-to `sony@bluluma.com`；要改就設 `QUIZ_REMINDER_FROM` / `QUIZ_REMINDER_REPLY_TO` | 要（確認一個地址） |
 | 5 | Claude（Sony 說可以部署後） | 部署 edge function `quiz-bonus-reminder`，verify_jwt=false（用 x-reminder-key 驗證） | 要同意部署 |
 | 6 | Claude | 乾跑：`POST .../quiz-bonus-reminder` header `x-reminder-key`，body `{}`（預設 dry_run=true）。回傳只有數量和 id，沒有 email。目前資料庫 0 筆符合 | 不用 |
-| 7 | Sony | 看乾跑結果（和下方預覽信）OK 後，在 Secrets 設 `QUIZ_REMINDER_LIVE=1`。沒有這個，就算 body 寫 dry_run:false 也不會寄 | 要（第二道保險，只有 Sony 開） |
+| 7 | Sony | 看乾跑結果OK 後，在 Secrets 設 `QUIZ_REMINDER_LIVE=1`。沒有這個，就算 body 寫 dry_run:false 也不會寄 | 要（第二道保險，只有 Sony 開） |
 | 8 | Claude | 排程：每天一次（建議 17:00 UTC，約溫哥華早上 9 點）呼叫 `{"dry_run":false}`。這是建立排程，需要 Sony 明確同意 | 要同意建排程 |
 
 回復：把 `QUIZ_REMINDER_LIVE` 刪掉就立刻停寄；刪排程即可完全停用。reminder_sent_at 欄位留著無害。
